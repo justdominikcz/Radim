@@ -5,11 +5,12 @@ import discord
 from discord.ext import commands, tasks
 from aiohttp import web
 
-TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
+TOKEN = (os.getenv("DISCORD_TOKEN") or os.getenv("DISCORD_BOT_TOKEN") or "").strip()
 GUILD_ID = int(os.getenv("GUILD_ID", "0"))
 INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "180")))
 PORT = int(os.getenv("PORT", "10000"))
-DELAY = max(0.0, float(os.getenv("REQUEST_DELAY_SECONDS", "0.15")))
+DELAY = max(0.5, float(os.getenv("REQUEST_DELAY_SECONDS", "1.0")))
+CHANNEL_DELAY = max(1.0, float(os.getenv("CHANNEL_DELAY_SECONDS", "1.2")) )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("ThreadGuard")
@@ -67,6 +68,9 @@ class ThreadGuard(commands.Bot):
         # private=False covers public threads; private=True covers private
         # threads visible to a bot with the required permissions/access.
         for is_private in (False, True):
+            # Spread archive-list requests across channels to avoid Discord global 429s.
+            if CHANNEL_DELAY:
+                await asyncio.sleep(CHANNEL_DELAY)
             try:
                 async for thread in archived_threads(
                     limit=None,
@@ -115,6 +119,8 @@ class ThreadGuard(commands.Bot):
             f, o = await self.scan_channel(channel)
             found += f
             opened += o
+            if CHANNEL_DELAY:
+                await asyncio.sleep(CHANNEL_DELAY)
 
         log.info(
             "HISTORICAL SCAN COMPLETE | guild=%s | channels=%s | archived_found=%s | reopened=%s",
@@ -178,7 +184,7 @@ class ThreadGuard(commands.Bot):
 
 async def main():
     if not TOKEN:
-        raise RuntimeError("Set DISCORD_TOKEN in Render Environment Variables.")
+        raise RuntimeError("Set DISCORD_TOKEN or DISCORD_BOT_TOKEN in Render Environment Variables.")
 
     bot = ThreadGuard()
     await bot.start_health_server()
