@@ -82,7 +82,7 @@ class PublishConfirmView(discord.ui.View):
             )
             return
 
-        prefix = f"**{self.title_text}**\\n\\n"
+        prefix = f"**{self.title_text}**\n\n"
         first_limit = 2000 - len(prefix)
         chunks = []
         remaining = self.body_text
@@ -172,7 +172,7 @@ class PublishMessageModal(discord.ui.Modal):
             color=discord.Color.from_rgb(45, 130, 210)
         )
         await interaction.response.send_message(
-            f"**Náhled příspěvku** → {channel_name}\\n"
+            f"**Náhled příspěvku** → {channel_name}\n"
             "Delší obsah bude při publikování rozdělen do navazujících běžných zpráv. "
             "Pokud vše souhlasí, potvrď publikování.",
             embed=preview_embed,
