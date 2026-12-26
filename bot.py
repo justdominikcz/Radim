@@ -242,15 +242,37 @@ class ThreadGuard(commands.Bot):
             log.error("PUBLISH PANEL TARGET IS NOT A TEXT CHANNEL")
             return
 
+        embed = discord.Embed(
+            title="✏️│vytvořit-obsah",
+            description=(
+                "Pomocí tlačítka **Vytvořit příspěvek** můžeš jednoduše zveřejnit "
+                "nový obsah v příručce RADIM.\n\n"
+                "**Jak to funguje?**\n"
+                "1. Klikni na tlačítko **Vytvořit příspěvek**.\n"
+                "2. Vyber textový kanál, do kterého chceš příspěvek poslat.\n"
+                "3. Vyplň název a obsah zprávy.\n"
+                "4. Zkontroluj náhled a potvrď publikování.\n\n"
+                "**Důležité informace**\n"
+                "• Příspěvek bude odeslán jako běžná Discord zpráva, nikoliv embed.\n"
+                "• Před odesláním si můžeš zkontrolovat jeho náhled.\n"
+                "• Publikování je dostupné pouze pro členy role **Editor**."
+            ),
+            color=discord.Color.from_rgb(45, 130, 210)
+        )
+        embed.set_footer(text="RADIM | LAW Enforcement • Publikační systém")
+
         try:
             async for message in channel.history(limit=100):
-                if message.author.id == self.user.id and message.content == PUBLISH_PANEL_TEXT:
-                    await message.edit(view=PublishPanelView(self))
-                    log.info("PUBLISH PANEL READY | channel=%s | message=%s", channel.id, message.id)
+                if message.author.id == self.user.id and (
+                    message.content == PUBLISH_PANEL_TEXT
+                    or any(item.title == "✏️│vytvořit-obsah" for item in message.embeds)
+                ):
+                    await message.edit(content=None, embed=embed, view=PublishPanelView(self))
+                    log.info("PUBLISH EMBED PANEL UPDATED | channel=%s | message=%s", channel.id, message.id)
                     return
 
-            message = await channel.send(PUBLISH_PANEL_TEXT, view=PublishPanelView(self))
-            log.info("PUBLISH PANEL CREATED | channel=%s | message=%s", channel.id, message.id)
+            message = await channel.send(embed=embed, view=PublishPanelView(self))
+            log.info("PUBLISH EMBED PANEL CREATED | channel=%s | message=%s", channel.id, message.id)
         except discord.Forbidden:
             log.error(
                 "CANNOT CREATE PUBLISH PANEL | grant View Channel, Read Message History and Send Messages in %s",
