@@ -1,6 +1,11 @@
 import os
 import asyncio
 import logging
+import secrets
+import hmac
+import hashlib
+import time
+from urllib.parse import urlencode
 import discord
 from discord.ext import commands, tasks
 from aiohttp import web
@@ -10,6 +15,10 @@ GUILD_ID = int(os.getenv("GUILD_ID", "0"))
 INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "180")))
 PORT = int(os.getenv("PORT", "10000"))
 PUBLISH_API_TOKEN = os.getenv("PUBLISH_API_TOKEN", "").strip()
+DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "").strip()
+DISCORD_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "").strip()
+BASE_URL = os.getenv("BASE_URL", "https://radim-33kf.onrender.com").rstrip("/")
+OAUTH_REDIRECT_URI = f"{BASE_URL}/auth/discord/callback"
 DELAY = max(0.5, float(os.getenv("REQUEST_DELAY_SECONDS", "1.0")))
 CHANNEL_DELAY = max(1.0, float(os.getenv("CHANNEL_DELAY_SECONDS", "1.2")))
 PUBLISH_PANEL_CHANNEL_ID = 1586384635536081078
@@ -302,25 +311,7 @@ class PublishPanelView(discord.ui.View):
     def __init__(self, bot):
         super().__init__(timeout=None)
         self.bot = bot
-
-    @discord.ui.button(
-        label="Vytvořit příspěvek",
-        style=discord.ButtonStyle.primary,
-        emoji="📝",
-        custom_id="radim:publish:create"
-    )
-    async def create_post(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not is_editor(interaction.user):
-            await interaction.response.send_message(
-                "Tuto funkci mohou používat pouze členové role Editor.",
-                ephemeral=True
-            )
-            return
-        await interaction.response.send_message(
-             "Nejprve vyber kategorii, ve které se nachází cílový kanál:",
-            view=PublishCategorySelectView(self.bot, interaction.guild),
-            ephemeral=True
-        )
+        self.add_item(discord.ui.Button(label="Vytvořit příspěvek", style=discord.ButtonStyle.link, emoji="📝", url=f"{BASE_URL}/create"))
 
 
 class RADIMBot(commands.Bot):
@@ -607,7 +598,128 @@ class RADIMBot(commands.Bot):
             return web.json_response({"ok": True, "channel_id": str(channel.id), "messages": sent})
 
 
+
+        def session_signature(user_id, issued):
+            payload = str(user_id) + ":" + str(issued)
+            return hmac.new(DISCORD_CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+
+        def session_user(request):
+            try:
+                uid, issued, sig = request.cookies["radim_session"].split(":", 2)
+                if not hmac.compare_digest(sig, session_signature(uid, issued)) or time.time() - int(issued) > 86400:
+                    return None
+                return int(uid)
+            except (KeyError, ValueError, TypeError):
+                return None
+
+        async def create_page(request):
+            if not DISCORD_CLIENT_ID or not DISCORD_CLIENT_SECRET:
+                raise web.HTTPServiceUnavailable(text="Discord OAuth2 není nakonfigurováno.")
+            state = secrets.token_urlsafe(32)
+            target = "https://discord.com/oauth2/authorize?" + urlencode({"client_id": DISCORD_CLIENT_ID, "redirect_uri": OAUTH_REDIRECT_URI, "response_type": "code", "scope": "identify", "state": state})
+            response = web.HTTPFound(target)
+            response.set_cookie("radim_oauth_state", state, max_age=600, httponly=True, secure=True, samesite="Lax")
+            raise response
+
+        async def oauth_callback(request):
+            state = request.query.get("state", "")
+            saved = request.cookies.get("radim_oauth_state", "")
+            if not state or not saved or not hmac.compare_digest(state, saved):
+                raise web.HTTPBadRequest(text="Neplatný OAuth state.")
+            import aiohttp
+            async with aiohttp.ClientSession() as session:
+                async with session.post("https://discord.com/api/oauth2/token", data={"client_id": DISCORD_CLIENT_ID, "client_secret": DISCORD_CLIENT_SECRET, "grant_type": "authorization_code", "code": request.query.get("code", ""), "redirect_uri": OAUTH_REDIRECT_URI}) as resp:
+                    token = await resp.json()
+                    if resp.status != 200:
+                        raise web.HTTPUnauthorized(text="Discord přihlášení se nepodařilo.")
+                async with session.get("https://discord.com/api/users/@me", headers={"Authorization": "Bearer " + token.get("access_token", "")}) as resp:
+                    user = await resp.json()
+                    if resp.status != 200:
+                        raise web.HTTPUnauthorized(text="Nelze ověřit Discord účet.")
+            guild = api_guild()
+            try:
+                member = await guild.fetch_member(int(user["id"])) if guild else None
+            except discord.NotFound:
+                member = None
+            if not member or not is_editor(member):
+                raise web.HTTPForbidden(text="Přístup mají pouze členové role Editor.")
+            issued = str(int(time.time()))
+            cookie = str(user["id"]) + ":" + issued + ":" + session_signature(user["id"], issued)
+            response = web.HTTPFound("/editor")
+            response.set_cookie("radim_session", cookie, max_age=86400, httponly=True, secure=True, samesite="Lax")
+            response.del_cookie("radim_oauth_state")
+            return response
+
+        async def require_editor(request):
+            uid = session_user(request)
+            if not uid:
+                raise web.HTTPUnauthorized(text="Přihlas se přes Discord.")
+            guild = api_guild()
+            try:
+                member = await guild.fetch_member(uid) if guild else None
+            except discord.NotFound:
+                member = None
+            if not member or not is_editor(member):
+                raise web.HTTPForbidden(text="Přístup mají pouze členové role Editor.")
+            return guild
+
+        async def editor_page(request):
+            await require_editor(request)
+            html = """<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RADIM Editor</title><style>body{font:16px Arial;background:#111827;color:white;max-width:850px;margin:40px auto;padding:20px}main{background:#1f2937;padding:28px;border-radius:14px}input,textarea,select{box-sizing:border-box;width:100%;padding:12px;margin:8px 0 18px;background:#111827;color:white;border:1px solid #475569;border-radius:8px}textarea{min-height:250px}button{background:#3978d6;color:white;border:0;padding:13px 22px;border-radius:8px;cursor:pointer}</style><main><h1>RADIM | Vytvořit příspěvek</h1><p>Discord účet ověřen. Role Editor potvrzena.</p><label>Kategorie</label><select id="category"></select><label>Kanál</label><select id="channel"></select><label>Název</label><input id="title" maxlength="100"><label>Obsah</label><textarea id="body"></textarea><button onclick="publishPost()">Publikovat</button><p id="status"></p></main><script>async function loadChannels(){let r=await fetch("/editor/channels?category_id="+category.value);let a=await r.json();channel.innerHTML=a.map(x=>"<option value='"+x.id+"'>"+x.name+"</option>").join("")}async function load(){let r=await fetch("/editor/categories");let a=await r.json();category.innerHTML=a.map(x=>"<option value='"+x.id+"'>"+x.name+"</option>").join("");await loadChannels()}async function publishPost(){status.textContent="Publikuji…";let r=await fetch("/editor/publish",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({category_id:category.value,channel_id:channel.value,title:title.value,body:body.value})});let d=await r.json();status.textContent=r.ok?"Publikováno: "+d.messages.map(x=>x.url).join(" | "):(d.error||"Chyba publikování")}category.onchange=loadChannels;load()</script></html>"""
+            return web.Response(text=html, content_type="text/html")
+
+        async def editor_categories(request):
+            guild = await require_editor(request)
+            return web.json_response([{"id":str(c.id),"name":c.name} for c in sorted(guild.categories,key=lambda x:x.position) if c.id in ALLOWED_CATEGORY_IDS])
+
+        async def editor_channels(request):
+            guild = await require_editor(request)
+            try:
+                cid = int(request.query.get("category_id","0"))
+            except ValueError:
+                raise web.HTTPBadRequest(text="Neplatná kategorie.")
+            category = guild.get_channel(cid)
+            if cid not in ALLOWED_CATEGORY_IDS or not isinstance(category, discord.CategoryChannel):
+                raise web.HTTPForbidden(text="Kategorie není povolena.")
+            return web.json_response([{"id":str(c.id),"name":c.name} for c in sorted(category.text_channels,key=lambda x:x.position)])
+
+        async def editor_publish(request):
+            guild = await require_editor(request)
+            data = await request.json()
+            try:
+                cid, chid = int(data.get("category_id",0)), int(data.get("channel_id",0))
+            except (ValueError,TypeError):
+                raise web.HTTPBadRequest(text="Neplatná data.")
+            title, body = str(data.get("title","")).strip(), str(data.get("body","")).strip()
+            channel = guild.get_channel(chid)
+            if not title or not body or cid not in ALLOWED_CATEGORY_IDS or not isinstance(channel,discord.TextChannel) or channel.category_id != cid:
+                raise web.HTTPBadRequest(text="Zkontroluj název, obsah a kanál.")
+            prefix = "**" + title[:100] + "**\\n\\n"
+            limit = 2000-len(prefix)
+            chunks = [prefix+body[:limit]]
+            remaining = body[limit:]
+            while remaining:
+                chunks.append(remaining[:2000])
+                remaining = remaining[2000:]
+            sent = []
+            for chunk in chunks:
+                msg = await channel.send(chunk, allowed_mentions=discord.AllowedMentions.none())
+                sent.append({"url":msg.jump_url})
+            return web.json_response({"ok":True,"messages":sent})
+
+        async def logout(request):
+            response = web.HTTPFound("/")
+            response.del_cookie("radim_session")
+            return response
+
         app.router.add_get("/", health)
+        app.router.add_get("/create", create_page)
+        app.router.add_get("/auth/discord/callback", oauth_callback)
+        app.router.add_get("/editor", editor_page)
+        app.router.add_get("/editor/categories", editor_categories)
+        app.router.add_get("/editor/channels", editor_channels)
+        app.router.add_post("/editor/publish", editor_publish)
+        app.router.add_get("/logout", logout)
         app.router.add_get("/health", health)
         app.router.add_get("/api/categories", api_categories)
         app.router.add_get("/api/channels", api_channels)
