@@ -75,7 +75,7 @@ class PublishConfirmView(discord.ui.View):
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 channel = None
 
-        if not isinstance(channel, (discord.TextChannel, discord.NewsChannel)) or channel.category_id not in ALLOWED_CATEGORY_IDS:
+        if not isinstance(channel, discord.TextChannel) or channel.category_id not in ALLOWED_CATEGORY_IDS:
             await interaction.response.send_message(
                 "Cílový kanál už není dostupný nebo nepatří do povolené kategorie.",
                 ephemeral=True
@@ -174,7 +174,7 @@ class PublishChannelSelect(discord.ui.Select):
         channels = sorted(
             (
                 channel for channel in category.channels
-                if isinstance(channel, (discord.TextChannel, discord.NewsChannel))
+                if isinstance(channel, discord.TextChannel)
             ),
             key=lambda channel: channel.position
         )
@@ -203,7 +203,7 @@ class PublishChannelSelect(discord.ui.Select):
             return
         channel_id = int(self.values[0])
         channel = interaction.guild.get_channel(channel_id) if interaction.guild else None
-        if not isinstance(channel, (discord.TextChannel, discord.NewsChannel)) or channel.category_id not in ALLOWED_CATEGORY_IDS:
+        if not isinstance(channel, discord.TextChannel) or channel.category_id not in ALLOWED_CATEGORY_IDS:
             await interaction.response.send_message(
                 "Vybraný kanál není dostupný nebo nepatří do povolené kategorie.",
                 ephemeral=True
@@ -261,7 +261,7 @@ class PublishCategorySelect(discord.ui.Select):
             return
         channels = [
             channel for channel in category.channels
-            if isinstance(channel, (discord.TextChannel, discord.NewsChannel))
+            if isinstance(channel, discord.TextChannel)
         ]
         if not channels:
             await interaction.response.send_message(
