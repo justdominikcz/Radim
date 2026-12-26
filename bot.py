@@ -243,7 +243,7 @@ class ThreadGuard(commands.Bot):
             return
 
         embed = discord.Embed(
-            title="✏️ Vytvořit-obsah",
+            title="✏️ Vytvořit obsah",
             description=(
                 "Pomocí tlačítka **Vytvořit příspěvek** můžeš jednoduše zveřejnit "
                 "nový obsah v příručce RADIM.\n\n"
@@ -265,7 +265,7 @@ class ThreadGuard(commands.Bot):
             async for message in channel.history(limit=100):
                 if message.author.id == self.user.id and (
                     message.content == PUBLISH_PANEL_TEXT
-                    or any(item.title == "✏️ Vytvořit-obsah" for item in message.embeds)
+                    or any(item.title == "✏️ Vytvořit obsah" for item in message.embeds)
                 ):
                     await message.edit(content=None, embed=embed, view=PublishPanelView(self))
                     log.info("PUBLISH EMBED PANEL UPDATED | channel=%s | message=%s", channel.id, message.id)
