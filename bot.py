@@ -9,6 +9,7 @@ TOKEN = (os.getenv("DISCORD_TOKEN") or os.getenv("DISCORD_BOT_TOKEN") or "").str
 GUILD_ID = int(os.getenv("GUILD_ID", "0"))
 INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "180")))
 PORT = int(os.getenv("PORT", "10000"))
+PUBLISH_API_TOKEN = os.getenv("PUBLISH_API_TOKEN", "").strip()
 DELAY = max(0.5, float(os.getenv("REQUEST_DELAY_SECONDS", "1.0")))
 CHANNEL_DELAY = max(1.0, float(os.getenv("CHANNEL_DELAY_SECONDS", "1.2")))
 PUBLISH_PANEL_CHANNEL_ID = 1586384635536081078
@@ -523,8 +524,94 @@ class ThreadGuard(commands.Bot):
             })
 
         app = web.Application()
+        async def authorize_api(request):
+            supplied = request.headers.get("Authorization", "")
+            expected = f"Bearer {PUBLISH_API_TOKEN}"
+            if not PUBLISH_API_TOKEN or not __import__("hmac").compare_digest(supplied, expected):
+                raise web.HTTPUnauthorized(text="Unauthorized")
+
+        def api_guild():
+            if GUILD_ID:
+                return self.get_guild(GUILD_ID)
+            return self.guilds[0] if self.guilds else None
+
+        async def api_categories(request):
+            await authorize_api(request)
+            guild = api_guild()
+            if guild is None:
+                raise web.HTTPServiceUnavailable(text="Bot is not connected to a guild")
+            return web.json_response([
+                {"id": str(category.id), "name": category.name}
+                for category in sorted(guild.categories, key=lambda item: item.position)
+                if category.id in ALLOWED_CATEGORY_IDS
+            ])
+
+        async def api_channels(request):
+            await authorize_api(request)
+            guild = api_guild()
+            if guild is None:
+                raise web.HTTPServiceUnavailable(text="Bot is not connected to a guild")
+            try:
+                category_id = int(request.query.get("category_id", "0"))
+            except ValueError:
+                raise web.HTTPBadRequest(text="Invalid category_id")
+            if category_id not in ALLOWED_CATEGORY_IDS:
+                raise web.HTTPForbidden(text="Category is not allowed")
+            category = guild.get_channel(category_id)
+            if not isinstance(category, discord.CategoryChannel):
+                raise web.HTTPNotFound(text="Category not found")
+            return web.json_response([
+                {"id": str(channel.id), "name": channel.name}
+                for channel in sorted(category.text_channels, key=lambda item: item.position)
+            ])
+
+        async def api_publish(request):
+            await authorize_api(request)
+            guild = api_guild()
+            if guild is None:
+                raise web.HTTPServiceUnavailable(text="Bot is not connected to a guild")
+            try:
+                data = await request.json()
+                user_id = int(data.get("discord_user_id", 0))
+                category_id = int(data.get("category_id", 0))
+                channel_id = int(data.get("channel_id", 0))
+                title = str(data.get("title", "")).strip()
+                body = str(data.get("body", "")).strip()
+            except (ValueError, TypeError):
+                raise web.HTTPBadRequest(text="Invalid request data")
+            if not user_id or not title or not body:
+                raise web.HTTPBadRequest(text="Missing required fields")
+            try:
+                member = await guild.fetch_member(user_id)
+            except discord.NotFound:
+                raise web.HTTPForbidden(text="User is not a member of this server")
+            if not is_editor(member):
+                raise web.HTTPForbidden(text="User does not have a publishing role")
+            if category_id not in ALLOWED_CATEGORY_IDS:
+                raise web.HTTPForbidden(text="Category is not allowed")
+            channel = guild.get_channel(channel_id)
+            if not isinstance(channel, discord.TextChannel) or channel.category_id != category_id:
+                raise web.HTTPForbidden(text="Channel does not belong to the selected category")
+            prefix = f"**{title[:100]}**\\n\\n"
+            limit = 2000 - len(prefix)
+            chunks = [prefix + body[:limit]]
+            remaining = body[limit:]
+            while remaining:
+                chunks.append(remaining[:2000])
+                remaining = remaining[2000:]
+            sent = []
+            for chunk in chunks:
+                message = await channel.send(chunk, allowed_mentions=discord.AllowedMentions.none())
+                sent.append({"id": str(message.id), "url": message.jump_url})
+            log.info("WEB PUBLISHED | author=%s | channel=%s | messages=%s", user_id, channel.id, len(sent))
+            return web.json_response({"ok": True, "channel_id": str(channel.id), "messages": sent})
+
+
         app.router.add_get("/", health)
         app.router.add_get("/health", health)
+        app.router.add_get("/api/categories", api_categories)
+        app.router.add_get("/api/channels", api_channels)
+        app.router.add_post("/api/publish", api_publish)
         self.runner = web.AppRunner(app)
         await self.runner.setup()
         await web.TCPSite(self.runner, "0.0.0.0", PORT).start()
