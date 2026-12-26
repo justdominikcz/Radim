@@ -33,7 +33,7 @@ PUBLISH_PANEL_TEXT = (
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-log = logging.getLogger("ThreadGuard")
+log = logging.getLogger("RADIM")
 
 intents = discord.Intents.default()
 intents.guilds = True
@@ -323,7 +323,7 @@ class PublishPanelView(discord.ui.View):
         )
 
 
-class ThreadGuard(commands.Bot):
+class RADIMBot(commands.Bot):
     def __init__(self):
         super().__init__(command_prefix="!", intents=intents)
         self.last_scan = "Not yet scanned"
@@ -400,7 +400,7 @@ class ThreadGuard(commands.Bot):
             await thread.edit(
                 archived=False,
                 locked=False,
-                reason=f"ThreadGuard automatic reopen: {source}"
+                reason=f"RADIM automatic reopen: {source}"
             )
             self.reopened += 1
             log.info("REOPENED | %s | %s", thread.name, thread.id)
@@ -592,7 +592,7 @@ class ThreadGuard(commands.Bot):
             channel = guild.get_channel(channel_id)
             if not isinstance(channel, discord.TextChannel) or channel.category_id != category_id:
                 raise web.HTTPForbidden(text="Channel does not belong to the selected category")
-            prefix = f"**{title[:100]}**\\n\\n"
+            prefix = f"**{title[:100]}**\n\n"
             limit = 2000 - len(prefix)
             chunks = [prefix + body[:limit]]
             remaining = body[limit:]
@@ -627,7 +627,7 @@ async def main():
     if not TOKEN:
         raise RuntimeError("Set DISCORD_TOKEN or DISCORD_BOT_TOKEN in Render Environment Variables.")
 
-    bot = ThreadGuard()
+    bot = RADIMBot()
     await bot.start_health_server()
     try:
         await bot.start(TOKEN)
