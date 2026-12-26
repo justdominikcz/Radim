@@ -10,13 +10,207 @@ GUILD_ID = int(os.getenv("GUILD_ID", "0"))
 INTERVAL = max(60, int(os.getenv("SCAN_INTERVAL_SECONDS", "180")))
 PORT = int(os.getenv("PORT", "10000"))
 DELAY = max(0.5, float(os.getenv("REQUEST_DELAY_SECONDS", "1.0")))
-CHANNEL_DELAY = max(1.0, float(os.getenv("CHANNEL_DELAY_SECONDS", "1.2")) )
+CHANNEL_DELAY = max(1.0, float(os.getenv("CHANNEL_DELAY_SECONDS", "1.2")))
+PUBLISH_PANEL_CHANNEL_ID = 1586384635536081078
+EDITOR_ROLE_NAME = "Editor"
+PUBLISH_PANEL_TEXT = (
+    "📝 **RADIM | Publikování příspěvků**\n"
+    "Potřebuješ zveřejnit nový příspěvek v příručce RADIM?\n"
+    "Klikni na tlačítko níže, vyber cílový kanál a připrav klasickou Discord zprávu.\n"
+    "Zpráva se odešle až po potvrzení náhledu."
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("ThreadGuard")
 
 intents = discord.Intents.default()
 intents.guilds = True
+
+
+def is_editor(member):
+    return isinstance(member, discord.Member) and any(
+        role.name == EDITOR_ROLE_NAME for role in member.roles
+    )
+
+
+class PublishConfirmView(discord.ui.View):
+    def __init__(self, bot, channel_id, title, body, author_id):
+        super().__init__(timeout=180)
+        self.bot = bot
+        self.channel_id = channel_id
+        self.title_text = title
+        self.body_text = body
+        self.author_id = author_id
+
+    @discord.ui.button(label="Publikovat zprávu", style=discord.ButtonStyle.success, emoji="📨")
+    async def publish(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Tento náhled vytvořil někdo jiný. Vytvoř si vlastní příspěvek.",
+                ephemeral=True
+            )
+            return
+        if not is_editor(interaction.user):
+            await interaction.response.send_message(
+                "Tuto funkci mohou používat pouze členové role Editor.",
+                ephemeral=True
+            )
+            return
+
+        channel = interaction.guild.get_channel(self.channel_id) if interaction.guild else None
+        if channel is None:
+            try:
+                channel = await self.bot.fetch_channel(self.channel_id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                channel = None
+
+        if not isinstance(channel, (discord.TextChannel, discord.NewsChannel)):
+            await interaction.response.send_message(
+                "Cílový kanál už není dostupný nebo nepodporuje běžné zprávy.",
+                ephemeral=True
+            )
+            return
+
+        message_content = f"**{self.title_text}**\n\n{self.body_text}"
+        if len(message_content) > 2000:
+            await interaction.response.send_message(
+                "Zpráva je příliš dlouhá. Zkrať její obsah na maximálně 2 000 znaků včetně názvu.",
+                ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            sent = await channel.send(message_content)
+            for child in self.children:
+                child.disabled = True
+            await interaction.edit_original_response(view=self)
+            await interaction.followup.send(
+                f"✅ Zpráva byla publikována v {channel.mention}. [Otevřít zprávu]({sent.jump_url})",
+                ephemeral=True
+            )
+            log.info(
+                "PUBLISHED | author=%s | channel=%s | message=%s",
+                interaction.user.id, channel.id, sent.id
+            )
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "Bot nemá v cílovém kanálu oprávnění Odesílat zprávy.",
+                ephemeral=True
+            )
+        except discord.HTTPException as error:
+            log.warning("PUBLISH ERROR | %s", error)
+            await interaction.followup.send(
+                "Zprávu se nepodařilo odeslat. Zkus to prosím znovu.",
+                ephemeral=True
+            )
+
+
+class PublishMessageModal(discord.ui.Modal):
+    def __init__(self, bot, channel_id):
+        super().__init__(title="Vytvořit příspěvek RADIM")
+        self.bot = bot
+        self.channel_id = channel_id
+        self.message_title = discord.ui.TextInput(
+            label="Název zprávy",
+            placeholder="Např. Miranda Warning",
+            max_length=100,
+            required=True
+        )
+        self.message_body = discord.ui.TextInput(
+            label="Obsah zprávy",
+            placeholder="Napiš text. Můžeš použít Discord Markdown (**tučně**, *kurzíva*, odrážky…).",
+            style=discord.TextStyle.paragraph,
+            max_length=1800,
+            required=True
+        )
+        self.add_item(self.message_title)
+        self.add_item(self.message_body)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not is_editor(interaction.user):
+            await interaction.response.send_message(
+                "Tuto funkci mohou používat pouze členové role Editor.",
+                ephemeral=True
+            )
+            return
+
+        title = self.message_title.value.strip()
+        body = self.message_body.value.strip()
+        preview = f"**{title}**\n\n{body}"
+        if not title or not body or len(preview) > 2000:
+            await interaction.response.send_message(
+                "Zkontroluj název a obsah zprávy. Celá zpráva může mít maximálně 2 000 znaků.",
+                ephemeral=True
+            )
+            return
+
+        channel = interaction.guild.get_channel(self.channel_id) if interaction.guild else None
+        channel_name = channel.mention if channel else f"<#{self.channel_id}>"
+        await interaction.response.send_message(
+            f"**Náhled zprávy** → {channel_name}\n\n{preview}\n\n"
+            "Pokud vše souhlasí, potvrď publikování.",
+            view=PublishConfirmView(
+                self.bot, self.channel_id, title, body, interaction.user.id
+            ),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none()
+        )
+
+
+class PublishChannelSelect(discord.ui.ChannelSelect):
+    def __init__(self, bot):
+        super().__init__(
+            placeholder="Vyber cílový textový kanál…",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            min_values=1,
+            max_values=1,
+            custom_id="radim:publish:channel"
+        )
+        self.bot = bot
+
+    async def callback(self, interaction: discord.Interaction):
+        if not is_editor(interaction.user):
+            await interaction.response.send_message(
+                "Tuto funkci mohou používat pouze členové role Editor.",
+                ephemeral=True
+            )
+            return
+        selected_channel = self.values[0]
+        await interaction.response.send_modal(
+            PublishMessageModal(self.bot, selected_channel.id)
+        )
+
+
+class PublishChannelSelectView(discord.ui.View):
+    def __init__(self, bot):
+        super().__init__(timeout=180)
+        self.add_item(PublishChannelSelect(bot))
+
+
+class PublishPanelView(discord.ui.View):
+    def __init__(self, bot):
+        super().__init__(timeout=None)
+        self.bot = bot
+
+    @discord.ui.button(
+        label="Vytvořit příspěvek",
+        style=discord.ButtonStyle.primary,
+        emoji="📝",
+        custom_id="radim:publish:create"
+    )
+    async def create_post(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not is_editor(interaction.user):
+            await interaction.response.send_message(
+                "Tuto funkci mohou používat pouze členové role Editor.",
+                ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            "Vyber kanál, do kterého chceš zprávu publikovat:",
+            view=PublishChannelSelectView(self.bot),
+            ephemeral=True
+        )
 
 
 class ThreadGuard(commands.Bot):
@@ -26,12 +220,44 @@ class ThreadGuard(commands.Bot):
         self.reopened = 0
         self.lock = asyncio.Lock()
         self.runner = None
+        self.publish_panel_checked = False
 
     async def setup_hook(self):
+        self.add_view(PublishPanelView(self))
         self.scanner.start()
 
     def target(self, guild):
         return GUILD_ID == 0 or guild.id == GUILD_ID
+
+    async def ensure_publish_panel(self):
+        channel = self.get_channel(PUBLISH_PANEL_CHANNEL_ID)
+        if channel is None:
+            try:
+                channel = await self.fetch_channel(PUBLISH_PANEL_CHANNEL_ID)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException) as error:
+                log.error("PUBLISH PANEL CHANNEL UNAVAILABLE | %s", error)
+                return
+
+        if not isinstance(channel, discord.TextChannel):
+            log.error("PUBLISH PANEL TARGET IS NOT A TEXT CHANNEL")
+            return
+
+        try:
+            async for message in channel.history(limit=100):
+                if message.author.id == self.user.id and message.content == PUBLISH_PANEL_TEXT:
+                    await message.edit(view=PublishPanelView(self))
+                    log.info("PUBLISH PANEL READY | channel=%s | message=%s", channel.id, message.id)
+                    return
+
+            message = await channel.send(PUBLISH_PANEL_TEXT, view=PublishPanelView(self))
+            log.info("PUBLISH PANEL CREATED | channel=%s | message=%s", channel.id, message.id)
+        except discord.Forbidden:
+            log.error(
+                "CANNOT CREATE PUBLISH PANEL | grant View Channel, Read Message History and Send Messages in %s",
+                channel.id
+            )
+        except discord.HTTPException as error:
+            log.error("PUBLISH PANEL ERROR | %s", error)
 
     async def reopen(self, thread, source):
         if not thread.archived and not thread.locked:
@@ -64,11 +290,7 @@ class ThreadGuard(commands.Bot):
         found = 0
         opened = 0
 
-        # Fetch every page, not just the most recent 100 archived threads.
-        # private=False covers public threads; private=True covers private
-        # threads visible to a bot with the required permissions/access.
         for is_private in (False, True):
-            # Spread archive-list requests across channels to avoid Discord global 429s.
             if CHANNEL_DELAY:
                 await asyncio.sleep(CHANNEL_DELAY)
             try:
@@ -105,11 +327,7 @@ class ThreadGuard(commands.Bot):
         opened = 0
         channels_scanned = 0
 
-        # Includes text, announcement, forum and media channels exposed by
-        # discord.py in guild.channels. Each channel's archive iterator is
-        # paginated until Discord reports there are no older results.
         for channel in guild.channels:
-            # This channel is explicitly excluded from all scans.
             if channel.id == 1458463222117175306:
                 log.info("SKIPPED EXCLUDED CHANNEL | %s", channel.id)
                 continue
@@ -143,6 +361,9 @@ class ThreadGuard(commands.Bot):
 
     async def on_ready(self):
         log.info("ONLINE as %s | guilds=%s | scan_interval=%ss", self.user, len(self.guilds), INTERVAL)
+        if not self.publish_panel_checked:
+            await self.ensure_publish_panel()
+            self.publish_panel_checked = True
 
     async def on_thread_create(self, thread):
         if thread.parent_id == 1458463222117175306:
