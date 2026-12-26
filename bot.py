@@ -82,27 +82,36 @@ class PublishConfirmView(discord.ui.View):
             )
             return
 
-        message_content = f"**{self.title_text}**\n\n{self.body_text}"
-        if len(message_content) > 2000:
-            await interaction.response.send_message(
-                "Zpráva je příliš dlouhá. Zkrať její obsah na maximálně 2 000 znaků včetně názvu.",
-                ephemeral=True
-            )
-            return
+        prefix = f"**{self.title_text}**\\n\\n"
+        first_limit = 2000 - len(prefix)
+        chunks = []
+        remaining = self.body_text
+        first_body = remaining[:first_limit]
+        chunks.append(prefix + first_body)
+        remaining = remaining[first_limit:]
+        while remaining:
+            chunks.append(remaining[:2000])
+            remaining = remaining[2000:]
 
         await interaction.response.defer(ephemeral=True)
         try:
-            sent = await channel.send(message_content)
+            sent_messages = []
+            for chunk in chunks:
+                sent_messages.append(await channel.send(
+                    chunk,
+                    allowed_mentions=discord.AllowedMentions.none()
+                ))
             for child in self.children:
                 child.disabled = True
             await interaction.edit_original_response(view=self)
             await interaction.followup.send(
-                f"✅ Zpráva byla publikována v {channel.mention}. [Otevřít zprávu]({sent.jump_url})",
+                f"✅ Příspěvek byl publikován v {channel.mention} jako {len(sent_messages)} běžná zpráva/zprávy. "
+                f"[Otevřít první zprávu]({sent_messages[0].jump_url})",
                 ephemeral=True
             )
             log.info(
-                "PUBLISHED | author=%s | channel=%s | message=%s",
-                interaction.user.id, channel.id, sent.id
+                "PUBLISHED | author=%s | channel=%s | messages=%s",
+                interaction.user.id, channel.id, len(sent_messages)
             )
         except discord.Forbidden:
             await interaction.followup.send(
@@ -129,10 +138,10 @@ class PublishMessageModal(discord.ui.Modal):
             required=True
         )
         self.message_body = discord.ui.TextInput(
-            label="Obsah zprávy",
-            placeholder="Napiš text. Můžeš použít Discord Markdown (**tučně**, *kurzíva*, odrážky…).",
+            label="Obsah zprávy (až 4 000 znaků)",
+            placeholder="Tady můžeš rozepsat celý příspěvek. Podporuje Discord Markdown (**tučně**, *kurzíva*, odrážky…).",
             style=discord.TextStyle.paragraph,
-            max_length=1800,
+            max_length=4000,
             required=True
         )
         self.add_item(self.message_title)
@@ -148,19 +157,25 @@ class PublishMessageModal(discord.ui.Modal):
 
         title = self.message_title.value.strip()
         body = self.message_body.value.strip()
-        preview = f"**{title}**\n\n{body}"
-        if not title or not body or len(preview) > 2000:
+        if not title or not body:
             await interaction.response.send_message(
-                "Zkontroluj název a obsah zprávy. Celá zpráva může mít maximálně 2 000 znaků.",
+                "Vyplň název i obsah příspěvku.",
                 ephemeral=True
             )
             return
 
         channel = interaction.guild.get_channel(self.channel_id) if interaction.guild else None
         channel_name = channel.mention if channel else f"<#{self.channel_id}>"
+        preview_embed = discord.Embed(
+            title=title[:256],
+            description=body,
+            color=discord.Color.from_rgb(45, 130, 210)
+        )
         await interaction.response.send_message(
-            f"**Náhled zprávy** → {channel_name}\n\n{preview}\n\n"
+            f"**Náhled příspěvku** → {channel_name}\\n"
+            "Delší obsah bude při publikování rozdělen do navazujících běžných zpráv. "
             "Pokud vše souhlasí, potvrď publikování.",
+            embed=preview_embed,
             view=PublishConfirmView(
                 self.bot, self.channel_id, title, body, interaction.user.id
             ),
