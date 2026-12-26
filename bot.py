@@ -12,7 +12,11 @@ PORT = int(os.getenv("PORT", "10000"))
 DELAY = max(0.5, float(os.getenv("REQUEST_DELAY_SECONDS", "1.0")))
 CHANNEL_DELAY = max(1.0, float(os.getenv("CHANNEL_DELAY_SECONDS", "1.2")))
 PUBLISH_PANEL_CHANNEL_ID = 1586384635536081078
-EDITOR_ROLE_NAME = "Editor"
+EDITOR_ROLE_IDS = {
+    1414009969694478499,
+    1413838785816432692,
+    1413854573256511590,
+}
 PUBLISH_PANEL_TEXT = (
     "📝 **RADIM | Publikování příspěvků**\n"
     "Potřebuješ zveřejnit nový příspěvek v příručce RADIM?\n"
@@ -29,7 +33,7 @@ intents.guilds = True
 
 def is_editor(member):
     return isinstance(member, discord.Member) and any(
-        role.name == EDITOR_ROLE_NAME for role in member.roles
+        role.id in EDITOR_ROLE_IDS for role in member.roles
     )
 
 
