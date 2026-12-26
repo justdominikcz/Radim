@@ -664,7 +664,7 @@ class RADIMBot(commands.Bot):
 
         async def editor_page(request):
             await require_editor(request)
-            html = """<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RADIM Editor</title><style>body{font:16px Arial;background:#111827;color:white;max-width:850px;margin:40px auto;padding:20px}main{background:#1f2937;padding:28px;border-radius:14px}input,textarea,select{box-sizing:border-box;width:100%;padding:12px;margin:8px 0 18px;background:#111827;color:white;border:1px solid #475569;border-radius:8px}textarea{min-height:250px}button{background:#3978d6;color:white;border:0;padding:13px 22px;border-radius:8px;cursor:pointer}</style><main><h1>RADIM | Vytvořit příspěvek</h1><p>Discord účet ověřen. Role Editor potvrzena.</p><label>Kategorie</label><select id="category"></select><label>Kanál</label><select id="channel"></select><label>Název</label><input id="title" maxlength="100" placeholder="Např. § 2800.1 Vehicle Code"><label>Zdroj (URL)</label><input id="source" type="url" maxlength="500" placeholder="https://…"><small>Odkaz na oficiální znění zákona nebo zdroj informací. Volitelné.</small><label>Obsah</label><textarea id="body" placeholder="Vlož celé znění a zpracuj ho podle šablony RADIM…"></textarea><button onclick="publishPost()">Publikovat</button><p id="status"></p></main><script>async function loadChannels(){let r=await fetch("/editor/channels?category_id="+category.value);let a=await r.json();channel.innerHTML=a.map(x=>"<option value='"+x.id+"'>"+x.name+"</option>").join("")}async function load(){let r=await fetch("/editor/categories");let a=await r.json();category.innerHTML=a.map(x=>"<option value='"+x.id+"'>"+x.name+"</option>").join("");await loadChannels()}async function publishPost(){status.textContent="Publikuji…";let r=await fetch("/editor/publish",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({category_id:category.value,channel_id:channel.value,title:title.value,body:body.value,source_url:source.value.trim()})});let d=await r.json();status.textContent=r.ok?"Publikováno: "+d.messages.map(x=>x.url).join(" | "):(d.error||"Chyba publikování")}category.onchange=loadChannels;load()</script></html>"""
+            html = """<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RADIM Editor</title><style>body{font:16px Arial;background:#111827;color:white;max-width:850px;margin:40px auto;padding:20px}main{background:#1f2937;padding:28px;border-radius:14px}input,textarea,select{box-sizing:border-box;width:100%;padding:12px;margin:8px 0 18px;background:#111827;color:white;border:1px solid #475569;border-radius:8px}textarea{min-height:250px}button{background:#3978d6;color:white;border:0;padding:13px 22px;border-radius:8px;cursor:pointer}</style><main><h1>RADIM | Vytvořit příspěvek</h1><p>Discord účet ověřen. Role Editor potvrzena.</p><label>Kategorie</label><select id="category"></select><label>Kanál</label><select id="channel"></select><label>Název</label><input id="title" maxlength="100" placeholder="Např. § 2800.1 Vehicle Code"><label>Název zdroje</label><input id="source_name" maxlength="150" placeholder="Např. Zákon o policii č. 273/2008 Sb."><label>Odkaz na zdroj</label><input id="source_url" type="url" maxlength="500" placeholder="https://…"><small>Název se zobrazí pod nadpisem jako klikací odkaz. Obojí je volitelné.</small><label>Obsah</label><textarea id="body" placeholder="Vlož celé znění a zpracuj ho podle šablony RADIM…"></textarea><button onclick="publishPost()">Publikovat</button><p id="status"></p></main><script>async function loadChannels(){let r=await fetch("/editor/channels?category_id="+category.value);let a=await r.json();channel.innerHTML=a.map(x=>"<option value='"+x.id+"'>"+x.name+"</option>").join("")}async function load(){let r=await fetch("/editor/categories");let a=await r.json();category.innerHTML=a.map(x=>"<option value='"+x.id+"'>"+x.name+"</option>").join("");await loadChannels()}async function publishPost(){status.textContent="Publikuji…";let r=await fetch("/editor/publish",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({category_id:category.value,channel_id:channel.value,title:title.value,body:body.value,source_name:source_name.value.trim(),source_url:source_url.value.trim()})});let d=await r.json();status.textContent=r.ok?"Publikováno: "+d.messages.map(x=>x.url).join(" | "):(d.error||"Chyba publikování")}category.onchange=loadChannels;load()</script></html>"""
             return web.Response(text=html, content_type="text/html")
 
         async def editor_categories(request):
@@ -690,15 +690,22 @@ class RADIMBot(commands.Bot):
             except (ValueError,TypeError):
                 raise web.HTTPBadRequest(text="Neplatná data.")
             title, body = str(data.get("title","")).strip(), str(data.get("body","")).strip()
-            source_url = str(data.get("source_url","")).strip()
+            source_name = str(data.get("source_name", "")).strip()[:150]
+            source_url = str(data.get("source_url", "")).strip()[:500]
+            if bool(source_name) != bool(source_url):
+                raise web.HTTPBadRequest(text="Vyplň název zdroje i jeho odkaz, nebo nech obě pole prázdná.")
             if source_url and not source_url.startswith(("https://", "http://")):
-                raise web.HTTPBadRequest(text="Zdroj musí být platná URL adresa začínající http:// nebo https://.")
+                raise web.HTTPBadRequest(text="Odkaz na zdroj musí začínat http:// nebo https://.")
+            if source_url and any(ch.isspace() for ch in source_url):
+                raise web.HTTPBadRequest(text="Odkaz na zdroj nesmí obsahovat mezery.")
             channel = guild.get_channel(chid)
             if not title or not body or cid not in ALLOWED_CATEGORY_IDS or not isinstance(channel,discord.TextChannel) or channel.category_id != cid:
                 raise web.HTTPBadRequest(text="Zkontroluj název, obsah a kanál.")
             prefix = "**" + title[:100] + "**\\n\\n"
             if source_url:
-                prefix += "📎 **Zdroj:** " + source_url + "\\n\\n"
+                safe_label = source_name.replace("[", "(").replace("]", ")").replace("@", "@\\u200b")
+                safe_url = source_url.replace("(", "%28").replace(")", "%29").replace("<", "%3C").replace(">", "%3E")
+                prefix += "*[" + safe_label + "](" + safe_url + ")*\\n\\n"
             limit = 2000-len(prefix)
             chunks = [prefix+body[:limit]]
             remaining = body[limit:]
