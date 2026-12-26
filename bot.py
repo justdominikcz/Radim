@@ -324,7 +324,6 @@ class RADIMBot(commands.Bot):
         self.publish_panel_checked = False
 
     async def setup_hook(self):
-        self.add_view(PublishPanelView(self))
         self.scanner.start()
 
     def target(self, guild):
