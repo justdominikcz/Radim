@@ -17,6 +17,13 @@ EDITOR_ROLE_IDS = {
     1413838785816432692,
     1413854573256511590,
 }
+ALLOWED_CATEGORY_IDS = {
+    1413837443114995712,
+    1413834608663072808,
+    1413850351056064572,
+    1420139960878501978,
+    1413975891184451771,
+}
 PUBLISH_PANEL_TEXT = (
     "📝 **RADIM | Publikování příspěvků**\n"
     "Potřebuješ zveřejnit nový příspěvek v příručce RADIM?\n"
@@ -68,9 +75,9 @@ class PublishConfirmView(discord.ui.View):
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 channel = None
 
-        if not isinstance(channel, (discord.TextChannel, discord.NewsChannel)):
+        if not isinstance(channel, (discord.TextChannel, discord.NewsChannel)) or channel.category_id not in ALLOWED_CATEGORY_IDS:
             await interaction.response.send_message(
-                "Cílový kanál už není dostupný nebo nepodporuje běžné zprávy.",
+                "Cílový kanál už není dostupný nebo nepatří do povolené kategorie.",
                 ephemeral=True
             )
             return
@@ -162,34 +169,117 @@ class PublishMessageModal(discord.ui.Modal):
         )
 
 
-class PublishChannelSelect(discord.ui.ChannelSelect):
-    def __init__(self, bot):
+class PublishChannelSelect(discord.ui.Select):
+    def __init__(self, bot, category):
+        channels = sorted(
+            (
+                channel for channel in category.channels
+                if isinstance(channel, (discord.TextChannel, discord.NewsChannel))
+            ),
+            key=lambda channel: channel.position
+        )
+        options = [
+            discord.SelectOption(
+                label=channel.name[:100],
+                value=str(channel.id),
+                description=f"#{channel.name}"[:100]
+            )
+            for channel in channels[:25]
+        ]
         super().__init__(
             placeholder="Vyber cílový textový kanál…",
-            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
             min_values=1,
             max_values=1,
-            custom_id="radim:publish:channel"
+            options=options
         )
         self.bot = bot
 
     async def callback(self, interaction: discord.Interaction):
         if not is_editor(interaction.user):
             await interaction.response.send_message(
-                "Tuto funkci mohou používat pouze členové role Editor.",
+                "Tuto funkci mohou používat pouze členové oprávněných rolí.",
                 ephemeral=True
             )
             return
-        selected_channel = self.values[0]
+        channel_id = int(self.values[0])
+        channel = interaction.guild.get_channel(channel_id) if interaction.guild else None
+        if not isinstance(channel, (discord.TextChannel, discord.NewsChannel)) or channel.category_id not in ALLOWED_CATEGORY_IDS:
+            await interaction.response.send_message(
+                "Vybraný kanál není dostupný nebo nepatří do povolené kategorie.",
+                ephemeral=True
+            )
+            return
         await interaction.response.send_modal(
-            PublishMessageModal(self.bot, selected_channel.id)
+            PublishMessageModal(self.bot, channel.id)
         )
 
 
 class PublishChannelSelectView(discord.ui.View):
-    def __init__(self, bot):
+    def __init__(self, bot, category):
         super().__init__(timeout=180)
-        self.add_item(PublishChannelSelect(bot))
+        self.add_item(PublishChannelSelect(bot, category))
+
+
+class PublishCategorySelect(discord.ui.Select):
+    def __init__(self, bot, guild):
+        categories = sorted(
+            (
+                category for category in guild.categories
+                if category.id in ALLOWED_CATEGORY_IDS
+            ),
+            key=lambda category: category.position
+        )
+        options = [
+            discord.SelectOption(
+                label=category.name[:100],
+                value=str(category.id)
+            )
+            for category in categories[:25]
+        ]
+        super().__init__(
+            placeholder="Nejprve vyber kategorii…",
+            min_values=1,
+            max_values=1,
+            options=options
+        )
+        self.bot = bot
+
+    async def callback(self, interaction: discord.Interaction):
+        if not is_editor(interaction.user):
+            await interaction.response.send_message(
+                "Tuto funkci mohou používat pouze členové oprávněných rolí.",
+                ephemeral=True
+            )
+            return
+        category_id = int(self.values[0])
+        category = interaction.guild.get_channel(category_id) if interaction.guild else None
+        if not isinstance(category, discord.CategoryChannel) or category.id not in ALLOWED_CATEGORY_IDS:
+            await interaction.response.send_message(
+                "Vybraná kategorie není dostupná.",
+                ephemeral=True
+            )
+            return
+        channels = [
+            channel for channel in category.channels
+            if isinstance(channel, (discord.TextChannel, discord.NewsChannel))
+        ]
+        if not channels:
+            await interaction.response.send_message(
+                "V této kategorii nejsou žádné textové kanály.",
+                ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            f"Vybraná kategorie: **{category.name}**\nTeď vyber cílový kanál:",
+            view=PublishChannelSelectView(self.bot, category),
+            ephemeral=True
+        )
+
+
+class PublishCategorySelectView(discord.ui.View):
+    def __init__(self, bot, guild):
+        super().__init__(timeout=180)
+        self.add_item(PublishCategorySelect(bot, guild))
 
 
 class PublishPanelView(discord.ui.View):
@@ -211,8 +301,8 @@ class PublishPanelView(discord.ui.View):
             )
             return
         await interaction.response.send_message(
-            "Vyber kanál, do kterého chceš zprávu publikovat:",
-            view=PublishChannelSelectView(self.bot),
+             "Nejprve vyber kategorii, ve které se nachází cílový kanál:",
+            view=PublishCategorySelectView(self.bot, interaction.guild),
             ephemeral=True
         )
 
@@ -253,13 +343,15 @@ class ThreadGuard(commands.Bot):
                 "nový obsah v příručce RADIM.\n\n"
                 "**Jak to funguje?**\n"
                 "1. Klikni na tlačítko **Vytvořit příspěvek**.\n"
-                "2. Vyber textový kanál, do kterého chceš příspěvek poslat.\n"
-                "3. Vyplň název a obsah zprávy.\n"
-                "4. Zkontroluj náhled a potvrď publikování.\n\n"
+                "2. Vyber jednu z povolených kategorií.\n"
+                "3. Vyber textový kanál v této kategorii.\n"
+                "4. Vyplň název a obsah zprávy.\n"
+                "5. Zkontroluj náhled a potvrď publikování.\n\n"
                 "**Důležité informace**\n"
                 "• Příspěvek bude odeslán jako běžná Discord zpráva, nikoliv embed.\n"
                 "• Před odesláním si můžeš zkontrolovat jeho náhled.\n"
-                "• Publikování je dostupné pouze pro členy role **Editor**."
+                "• Publikování je dostupné pouze pro členy oprávněných rolí.\n"
+                "• Výběr kanálů je omezen na určené kategorie RADIM."
             ),
             color=discord.Color.from_rgb(45, 130, 210)
         )
